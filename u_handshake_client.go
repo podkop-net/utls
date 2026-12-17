@@ -20,6 +20,28 @@ import (
 	"github.com/metacubex/utls/internal/tls13"
 )
 
+// utlsHeldMessage keeps a handshake message as (*Conn).readHandshake received it, for
+// (*clientHandshakeStateTLS13).readServerCertificate(), which writes it to the transcript
+// only once it knows the message is not a CompressedCertificate. Marshalling the parsed
+// Certificate again does not give the bytes received back: the extensions of a
+// CertificateEntry come out in this library's order (status_request before
+// signed_certificate_timestamp, while BoringSSL sends the SCT first), and those of an
+// intermediate certificate and unknown ones are dropped. The transcript would then differ
+// from the server's, and the server's CertificateVerify would not verify. (A
+// CertificateRequest keeps its original bytes for transcriptMsg.)
+type utlsHeldMessage struct {
+	data []byte
+}
+
+func (m *utlsHeldMessage) Write(p []byte) (int, error) {
+	m.data = append(m.data, p...)
+	return len(p), nil
+}
+
+func (m *utlsHeldMessage) writeTo(transcript transcriptHash) {
+	transcript.Write(m.data)
+}
+
 // This function is called by (*clientHandshakeStateTLS13).readServerCertificate()
 // to retrieve the certificate out of a message read by (*Conn).readHandshake()
 func (hs *clientHandshakeStateTLS13) utlsReadServerCertificate(msg any) (processedMsg any, err error) {

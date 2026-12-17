@@ -738,7 +738,10 @@ func (hs *clientHandshakeStateTLS13) readServerCertificate() error {
 
 	// [UTLS SECTION BEGINS]
 	// msg, err := c.readHandshake(hs.transcript)
-	msg, err := c.readHandshake(nil) // hold writing to transcript until we know it is not compressed cert
+	// hold writing to transcript until we know it is not compressed cert; what is
+	// written then is the message as received (see utlsHeldMessage)
+	held := new(utlsHeldMessage)
+	msg, err := c.readHandshake(held)
 	// [UTLS SECTION ENDS]
 	if err != nil {
 		return err
@@ -750,7 +753,8 @@ func (hs *clientHandshakeStateTLS13) readServerCertificate() error {
 		transcriptMsg(certReq, hs.transcript) // [UTLS] if it is certReq (not compressedCert), write to transcript
 
 		// msg, err = c.readHandshake(hs.transcript)
-		msg, err = c.readHandshake(nil) // [UTLS] we don't write to transcript until make sure it is not compressed cert
+		held = new(utlsHeldMessage)
+		msg, err = c.readHandshake(held) // [UTLS] we don't write to transcript until make sure it is not compressed cert
 		if err != nil {
 			return err
 		}
@@ -781,9 +785,7 @@ func (hs *clientHandshakeStateTLS13) readServerCertificate() error {
 	}
 	// [UTLS SECTION BEGINS]
 	if !skipWritingCertToTranscript { // write to transcript only if it is not compressedCert (i.e. if not processed by extension)
-		if err = transcriptMsg(certMsg, hs.transcript); err != nil {
-			return err
-		}
+		held.writeTo(hs.transcript)
 	}
 	// [UTLS SECTION ENDS]
 
