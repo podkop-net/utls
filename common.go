@@ -888,6 +888,11 @@ type Config struct {
 	// improve latency.
 	DynamicRecordSizingDisabled bool
 
+	// CloseNotifyDisabled makes Close of a client end the connection without a
+	// close_notify alert, as Chrome does ([UTLS], podkop-net). CloseWrite still
+	// sends the alert: there is no other sign of a half close in TLS.
+	CloseNotifyDisabled bool
+
 	// Renegotiation controls what types of renegotiation are supported.
 	// The default, none, is correct for the vast majority of applications.
 	Renegotiation RenegotiationSupport
@@ -1109,6 +1114,7 @@ func (c *Config) Clone() *Config {
 		CurvePreferences:                    c.CurvePreferences,
 		PQSignatureSchemesEnabled:           c.PQSignatureSchemesEnabled, // [UTLS]
 		DynamicRecordSizingDisabled:         c.DynamicRecordSizingDisabled,
+		CloseNotifyDisabled:                 c.CloseNotifyDisabled, // [UTLS]
 		Renegotiation:                       c.Renegotiation,
 		KeyLogWriter:                        c.KeyLogWriter,
 		EncryptedClientHelloConfigList:      c.EncryptedClientHelloConfigList,
