@@ -115,6 +115,11 @@ type Conn struct {
 	buffering bool         // whether records are buffered in sendBuf
 	sendBuf   []byte       // a buffer of records waiting to be sent
 
+	// the buffer of rawInput for the moment of a read (conn_read_buffer.go), under in.Mutex
+	socketReader       *socketReader
+	socketReaderLoaded bool
+	readAhead          atomic.Bool
+
 	// bytesSent counts the bytes of application data sent.
 	// packetsSent counts packets.
 	bytesSent   int64
@@ -879,6 +884,12 @@ func (r *atLeastReader) Read(p []byte) (int, error) {
 func (c *Conn) readFromUntil(r io.Reader, n int) error {
 	if c.rawInput.Len() >= n {
 		return nil
+	}
+	if c.rawInput.Len() == 0 && c.isHandshakeComplete.Load() {
+		handled, err := c.readFromEmpty()
+		if handled && (err != nil || c.rawInput.Len() >= n) {
+			return err
+		}
 	}
 	needs := n - c.rawInput.Len()
 	// There might be extra input waiting on the wire. Make a best effort
