@@ -119,6 +119,7 @@ type Conn struct {
 	socketReader       *socketReader
 	socketReaderLoaded bool
 	readAhead          atomic.Bool
+	oneRecord          bool // ReadBufferedRecord runs: a skipped record ends the call
 
 	// bytesSent counts the bytes of application data sent.
 	// packetsSent counts packets.
@@ -853,7 +854,30 @@ func (c *Conn) retryReadRecord(expectChangeCipherSpec bool) error {
 		c.sendAlert(alertUnexpectedMessage)
 		return c.in.setErrorLocked(errors.New("tls: too many ignored records"))
 	}
+	if c.oneRecord {
+		return errRecordSkipped
+	}
 	return c.readRecordOrCCS(expectChangeCipherSpec)
+}
+
+var errRecordSkipped = errors.New("tls: internal error: record skipped")
+
+// ReadBufferedRecord handles the next record as readRecord does, if rawInput holds all of it, and
+// never reads the connection: behind a record that is skipped (an empty one, an alert to ignore)
+// readRecord goes on to the next one and waits for it. handled is false when the record is not
+// there yet; nothing has changed then. c.in must be locked and c.input empty, as for readRecord.
+func (c *Conn) ReadBufferedRecord() (handled bool, err error) {
+	header := c.rawInput.Bytes()
+	if len(header) < recordHeaderLen || len(header) < recordHeaderLen+(int(header[3])<<8|int(header[4])) {
+		return false, nil
+	}
+	c.oneRecord = true
+	err = c.readRecord()
+	c.oneRecord = false
+	if err == errRecordSkipped {
+		err = nil
+	}
+	return true, err
 }
 
 // atLeastReader reads from R, stopping with EOF once at least N bytes have been

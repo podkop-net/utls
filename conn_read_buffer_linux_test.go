@@ -253,3 +253,88 @@ func TestReadBufferWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// ReadBufferedRecord takes the records that are there one by one, whatever is in them, and never
+// waits: not behind a record that readRecord skips, and not for the rest of one.
+func TestReadBufferedRecord(t *testing.T) {
+	for _, version := range []uint16{VersionTLS12, VersionTLS13} {
+		client, server := readBufferPair(t, version, nil)
+		client.SetReadDeadline(time.Now().Add(20 * time.Millisecond)) // takes the session ticket of TLS 1.3
+		if n, err := client.Read(make([]byte, 1)); err == nil {
+			t.Fatalf("%d bytes of nothing", n)
+		}
+		client.SetReadDeadline(time.Time{})
+		var records []byte
+		record := func(typ recordType, payload []byte) {
+			record, err := server.out.encrypt([]byte{byte(typ), 3, 3, byte(len(payload) >> 8), byte(len(payload))}, payload, server.config.rand())
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record...)
+		}
+		data := bytes.Repeat([]byte("data"), 1000)
+		record(recordTypeApplicationData, data)
+		record(recordTypeApplicationData, nil)
+		record(recordTypeAlert, []byte{alertLevelWarning, byte(alertUserCanceled)})
+		skipped := 2
+		if version == VersionTLS13 { // a type, then zeros: the padding of an empty record
+			record(0, append([]byte{byte(recordTypeApplicationData)}, make([]byte, 250)...))
+			record(0, append([]byte{alertLevelWarning, byte(alertUserCanceled), byte(recordTypeAlert)}, make([]byte, 250)...))
+			skipped = 4
+		}
+		record(recordTypeApplicationData, data)
+		whole := len(records)
+		record(recordTypeAlert, []byte{alertLevelWarning, byte(alertCloseNotify)})
+		if _, err := server.conn.Write(records[:len(records)-1]); err != nil {
+			t.Fatal(err)
+		}
+		for buffered := 0; buffered < len(records)-1; { // all in the socket before the first read
+			time.Sleep(time.Millisecond)
+			raw, _ := client.conn.(*net.TCPConn).SyscallConn()
+			peeked := make([]byte, len(records))
+			raw.Read(func(fd uintptr) bool {
+				buffered, _, _ = syscall.Recvfrom(int(fd), peeked, syscall.MSG_PEEK)
+				return true
+			})
+		}
+		client.in.Lock()
+		if handled, err := client.ReadBufferedRecord(); handled || err != nil {
+			t.Fatalf("version %x: a record out of nothing: %v, %v", version, handled, err)
+		}
+		if err := client.readRecord(); err != nil {
+			t.Fatal(err)
+		}
+		take := func() {
+			got := make([]byte, len(data))
+			if n, _ := client.input.Read(got); n != len(data) || client.input.Len() > 0 || !bytes.Equal(got, data) {
+				t.Fatalf("version %x: other bytes", version)
+			}
+		}
+		take()
+		for i := 0; i < skipped+1; i++ {
+			if handled, err := client.ReadBufferedRecord(); !handled || err != nil {
+				t.Fatalf("version %x, record %d: %v, %v", version, i, handled, err)
+			}
+			if i < skipped && client.input.Len() > 0 {
+				t.Fatalf("version %x, record %d: data", version, i)
+			}
+		}
+		take()
+		if held := client.rawInput.Len(); held != len(records)-1-whole {
+			t.Fatalf("version %x: %d bytes left", version, held)
+		}
+		if handled, err := client.ReadBufferedRecord(); handled || err != nil {
+			t.Fatalf("version %x: a record that is not whole: %v, %v", version, handled, err)
+		}
+		if _, err := server.conn.Write(records[len(records)-1:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.readRecord(); err != io.EOF {
+			t.Fatalf("version %x: %v at the end", version, err)
+		}
+		if handled, err := client.ReadBufferedRecord(); handled || err != nil {
+			t.Fatalf("version %x: %v, %v behind the end", version, handled, err)
+		}
+		client.in.Unlock()
+	}
+}
