@@ -2,15 +2,12 @@
 
 package tls
 
-import (
-	"net"
-	"sync/atomic"
-)
+import "net"
 
 type syscallConn interface{ net.Conn }
 
 type socketReader struct{}
 
-func newSocketReader(net.Conn) *socketReader { return nil }
+func newSocketReader(*Conn) *socketReader { return nil }
 
-func (*socketReader) read(*atomic.Bool) ([]byte, int, error) { panic("unreachable") }
+func (*socketReader) read(int) error { panic("unreachable") }

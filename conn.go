@@ -909,9 +909,8 @@ func (c *Conn) readFromUntil(r io.Reader, n int) error {
 	if c.rawInput.Len() >= n {
 		return nil
 	}
-	if c.rawInput.Len() == 0 && c.isHandshakeComplete.Load() {
-		handled, err := c.readFromEmpty()
-		if handled && (err != nil || c.rawInput.Len() >= n) {
+	if c.isHandshakeComplete.Load() {
+		if handled, err := c.readFromSocket(n); handled {
 			return err
 		}
 	}

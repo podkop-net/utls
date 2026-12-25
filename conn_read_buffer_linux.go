@@ -1,9 +1,9 @@
 package tls
 
 import (
+	"io"
 	"net"
 	"os"
-	"sync/atomic"
 	"syscall"
 )
 
@@ -12,17 +12,17 @@ type syscallConn = syscall.Conn
 // socketReader reads the socket with the calls of a plain Read (a try, the wait of the runtime,
 // one more read), and takes the buffer for the try only.
 type socketReader struct {
-	conn      net.Conn
-	rawConn   syscall.RawConn
-	readAhead *atomic.Bool
-	buffer    []byte
-	n         int
-	err       error
-	tryRead   func(fd uintptr) bool // of the connection, so that a read allocates nothing
+	tlsConn *Conn
+	conn    net.Conn
+	rawConn syscall.RawConn
+	n       int  // the bytes that rawInput has to reach
+	filled  bool // the last read has filled its room: there may be more
+	err     error
+	tryRead func(fd uintptr) bool // of the connection, so that a read allocates nothing
 }
 
-func newSocketReader(conn net.Conn) *socketReader {
-	socket := socketBelow(conn)
+func newSocketReader(c *Conn) *socketReader {
+	socket := socketBelow(c.conn)
 	if socket == nil {
 		return nil
 	}
@@ -30,39 +30,49 @@ func newSocketReader(conn net.Conn) *socketReader {
 	if err != nil {
 		return nil
 	}
-	r := &socketReader{conn: socket, rawConn: rawConn}
+	r := &socketReader{tlsConn: c, conn: socket, rawConn: rawConn}
 	r.tryRead = r.try
 	return r
 }
 
 func (r *socketReader) try(fd uintptr) bool {
-	r.buffer = getReadBuffer(r.readAhead.Load())
+	target := r.tlsConn.nextRead(r.n, r.filled)
+	room := target.storage[target.end:]
+	var n int
 	for {
-		r.n, r.err = syscall.Read(int(fd), r.buffer)
+		n, r.err = syscall.Read(int(fd), room)
 		if r.err != syscall.EINTR {
 			break
 		}
 	}
+	if r.err != nil {
+		n = 0
+	} else if n == 0 {
+		r.err = io.ErrUnexpectedEOF // as atLeastReader has it
+	}
+	r.filled = n == len(room)
+	r.tlsConn.readDone(target, n)
 	if r.err == syscall.EAGAIN {
-		putReadBuffer(r.buffer)
-		r.buffer, r.n, r.err = nil, 0, nil
+		r.err = nil
 		return false
 	}
 	return true
 }
 
-func (r *socketReader) read(readAhead *atomic.Bool) (buffer []byte, n int, err error) {
-	r.readAhead = readAhead
-	err = r.rawConn.Read(r.tryRead)
-	buffer, n = r.buffer, r.n
+// read reads once into rawInput of the connection, which has to reach n bytes.
+func (r *socketReader) read(n int) error {
+	r.n = n
+	err := r.rawConn.Read(r.tryRead)
 	if opErr, isOpErr := err.(*net.OpError); isOpErr {
 		opErr.Op = "read" // not "raw-read"
-	} else if r.err != nil {
-		n = 0
-		err = r.netError(r.err)
+	} else if err == nil {
+		err = r.err
+		if err != nil && err != io.ErrUnexpectedEOF {
+			err = r.netError(err)
+		}
 	}
-	r.buffer, r.n, r.err = nil, 0, nil
-	return
+	r.err = nil
+	return err
 }
 
 // netError gives an error of the system call the form that Read of the connection gives it.
