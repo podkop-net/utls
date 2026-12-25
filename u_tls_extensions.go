@@ -1632,8 +1632,8 @@ func (e *NPNExtension) UnmarshalJSON(_ []byte) error {
 
 // RenegotiationInfoExtension implements renegotiation_info (65281)
 type RenegotiationInfoExtension struct {
-	// Renegotiation field limits how many times client will perform renegotiation: no limit, once, or never.
-	// The extension still will be sent, even if Renegotiation is set to RenegotiateNever.
+	// Renegotiation is what the hello of the browser stands for. The extension is sent with every
+	// value of it, and no value makes the client renegotiate (see writeToUConn).
 	Renegotiation RenegotiationSupport // [UTLS] added for internal use only
 
 	// RenegotiatedConnection is not yet properly handled, now we
@@ -1688,7 +1688,12 @@ func (e *RenegotiationInfoExtension) Write(b []byte) (int, error) {
 }
 
 func (e *RenegotiationInfoExtension) writeToUConn(uc *UConn) error {
-	uc.config.Renegotiation = e.Renegotiation
+	// The extension only goes on the wire. A server that asks for a new handshake (HelloRequest,
+	// TLS 1.2 and older) is refused with no_renegotiation and the connection ends, as with the
+	// hello of Go and Config.Renegotiation at its default. Taken from the extension, the value let
+	// such a request start a handshake with a hello whose session is locked: a read through the
+	// embedded Conn, not through UConn, ended in the panic of onEnterLoadSessionCheck.
+	uc.config.Renegotiation = RenegotiateNever
 	switch e.Renegotiation {
 	case RenegotiateOnceAsClient:
 		fallthrough
